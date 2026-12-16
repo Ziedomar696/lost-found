@@ -20,7 +20,7 @@
  *  كلمات السر بتتحفظ مشفّرة في تبويب «الحسابات» (محدش يقدر يقراها، والإدارة بتعمل إعادة تعيين بس).
  *  صور الهوية والتوقيعات في فولدر خاص بحسابك، وبتتعرض جوه الأبلكيشن بس للي داخل بحساب.
  */
-const SETUP_CODE = 'MRS-7314';
+const SETUP_CODE = 'CHANGE-ME';
 
 /* ID الشيت (اختياري): لو السكريبت مش معمول من جوه الشيت (Extensions ← Apps Script)،
    حط هنا الـ ID بتاع الشيت، وهو الجزء اللي في اللينك بين /d/ و /edit.
@@ -34,7 +34,7 @@ const OLD_SHEET_ID = '';
 const FILES_FOLDER = 'مفقودات مراسي - ملفات';
 const TZ = 'Africa/Cairo';
 const ROLES = { admin: 'الإدارة', keeper: 'أمين مخزن', supervisor: 'مشرف', cr: 'الكنترول روم' };
-const SESSION_SECONDS = 21600;   // 6 ساعات، وبتتجدد مع كل استخدام
+const SESSION_DAYS = 30;   // الدخول بيفضل ٣٠ يوم، وبيتجدد كل ما البرنامج يفتح
 
 /* ===================== الجداول ===================== */
 const SHEETS = {
@@ -55,7 +55,9 @@ const SHEETS = {
 
 /* ===================== الدخول ===================== */
 function doGet() {
-  setup_();
+  // التجهيز (التأكد من التبويبات والعناوين) مرة كل ٦ ساعات بس، مش مع كل فتحة
+  const c = CacheService.getScriptCache();
+  if (!c.get('setup_ok')) { setup_(); c.put('setup_ok', '1', 21600); }
   return HtmlService.createHtmlOutputFromFile('Index')
     .setTitle('مخزن مفقودات مراسي')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover')
@@ -80,11 +82,12 @@ function setup_() {
       sh.getRange(1, 1, 1, def.headers.length).setValues([def.headers]).setFontWeight('bold').setBackground('#0B6B66').setFontColor('#FFFFFF');
       sh.setFrozenRows(1);
       if (def.seed && def.seed.length) sh.getRange(2, 1, def.seed.length, def.seed[0].length).setValues(def.seed);
+      dirty_(k);
       return;
     }
     if (k === 'cats') {   // مدة الحفظ اتشالت من النظام
       const hc = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].map(String).indexOf('مدة الحفظ');
-      if (hc >= 0) sh.deleteColumn(hc + 1);
+      if (hc >= 0) { sh.deleteColumn(hc + 1); dirty_(k); }
     }
     const last = Math.max(1, sh.getLastColumn());
     const have = sh.getRange(1, 1, 1, last).getValues()[0].map(String);
@@ -92,6 +95,7 @@ function setup_() {
     if (missing.length) {
       const start = have.filter(String).length + 1;
       sh.getRange(1, start, 1, missing.length).setValues([missing]).setFontWeight('bold').setBackground('#0B6B66').setFontColor('#FFFFFF');
+      dirty_(k);
     }
   });
 }
@@ -146,6 +150,7 @@ function putAccount_(u, by) {
   if (u.password) patch['كلمة السر'] = makePass_(u.password);
   if (i >= 0) {
     Object.keys(patch).forEach(function (name) { const c = h.indexOf(name); if (c >= 0) sh.getRange(i + 2, c + 1).setValue(patch[name]); });
+    dirty_('accounts');
   } else {
     patch['اسم المستخدم'] = u.user; patch['أضافه'] = by; patch['تاريخ الإضافة'] = new Date();
     append_('accounts', patch);
@@ -153,18 +158,31 @@ function putAccount_(u, by) {
 }
 
 /* ===================== الجلسات ===================== */
+// الدخول توكن موقّع (مش متخزن في الكاش): الكاش بتاع جوجل كان بيتمسح لوحده فالناس كانت بتخرج كل شوية.
+// التوكن فيه بصمة من كلمة السر، فلو اتغيرت كلمة السر الأجهزة القديمة بتخرج.
+function tokSecret_() {
+  const p = PropertiesService.getScriptProperties();
+  let s = p.getProperty('TOKEN_SECRET');
+  if (!s) { s = Utilities.getUuid() + Utilities.getUuid(); p.setProperty('TOKEN_SECRET', s); }
+  return s;
+}
+function tokSign_(payload) { return Utilities.base64EncodeWebSafe(Utilities.computeHmacSha256Signature(payload, tokSecret_())); }
+function passFp_(pass) { return Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(pass || ''))).slice(0, 12); }
 function newSession_(user) {
-  const t = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
-  CacheService.getScriptCache().put('s_' + t, user, SESSION_SECONDS);
-  return t;
+  const u = accounts_().filter(function (x) { return x.user === user; })[0];
+  const p = user + '|' + (Date.now() + SESSION_DAYS * 864e5) + '|' + passFp_(u && u.pass);
+  return Utilities.base64EncodeWebSafe(p) + '.' + tokSign_(p);
 }
 function me_(t) {
-  const cache = CacheService.getScriptCache();
-  const user = t ? cache.get('s_' + t) : null;
-  if (!user) throw new Error('AUTH: الجلسة انتهت، ادخل تاني.');
-  const u = accounts_().filter(function (x) { return x.user === user; })[0];
-  if (!u || !u.active || !u.role) { cache.remove('s_' + t); throw new Error('AUTH: الحساب ده موقوف أو اتشال.'); }
-  cache.put('s_' + t, user, SESSION_SECONDS);
+  const parts = String(t || '').split('.');
+  let p = '';
+  try { if (parts.length === 2) p = Utilities.newBlob(Utilities.base64DecodeWebSafe(parts[0])).getDataAsString(); } catch (e) { p = ''; }
+  if (!p || tokSign_(p) !== parts[1]) throw new Error('AUTH: الجلسة انتهت، ادخل تاني.');
+  const f = p.split('|');
+  if (f.length !== 3 || Number(f[1]) < Date.now()) throw new Error('AUTH: الجلسة انتهت، ادخل تاني.');
+  const u = accounts_().filter(function (x) { return x.user === f[0]; })[0];
+  if (!u || !u.active || !u.role) throw new Error('AUTH: الحساب ده موقوف أو اتشال.');
+  if (passFp_(u.pass) !== f[2]) throw new Error('AUTH: كلمة السر اتغيرت، ادخل تاني.');
   return { user: u.user, name: u.name, role: u.role };
 }
 function need_(t, roles) {
@@ -186,6 +204,7 @@ function registerFirstAdmin(o) {
   return withLock_(function () {
     setup_();
     if (hasAdmin_()) throw new Error('فيه مدير متسجّل بالفعل. اطلب منه يعملك حساب.');
+    if (SETUP_CODE === 'CHANGE-ME') throw new Error('غيّر SETUP_CODE في أول ملف Code.gs واعمل Deploy بنسخة جديدة الأول.');
     if (String(o.code || '') !== SETUP_CODE) throw new Error('كود التسجيل غلط.');
     putAccount_({ user: user, name: o.name, role: 'admin', active: true, password: o.password }, user);
     ensureFolder_();
@@ -207,7 +226,7 @@ function login(user, password) {
   cache.remove('f_' + user);
   return { token: newSession_(user) };
 }
-function logout(t) { if (t) CacheService.getScriptCache().remove('s_' + t); return true; }
+function logout(t) { return true; }   // التوكن بيتمسح من الجهاز
 
 function changePassword(t, oldPw, newPw) {
   const m = me_(t);
@@ -215,7 +234,7 @@ function changePassword(t, oldPw, newPw) {
   if (!checkPass_(u.pass, String(oldPw || ''))) throw new Error('كلمة السر الحالية غلط.');
   validPass_(newPw);
   putAccount_({ user: m.user, password: newPw }, m.user);
-  return true;
+  return { token: newSession_(m.user) };   // الجهاز ده يفضل داخل، والأجهزة التانية تخرج
 }
 
 /** رقم الصف في الشيت للمفتاح ده في أول عمود (أو -1). */
@@ -247,7 +266,7 @@ function saveUser(t, o) {
     const otherAdmins = all.filter(function (x) { return x.active && x.role === 'admin' && x.user !== oldUser; }).length;
     if (old && old.active && old.role === 'admin' && (o.role !== 'admin' || !active) && !otherAdmins) throw new Error('لازم يفضل مدير واحد على الأقل.');
     if (old && old.user === m.user && !active) throw new Error('ما ينفعش توقف حسابك وإنت داخل بيه.');
-    if (old && user !== oldUser) sheet_('accounts').getRange(rowOf_('accounts', oldUser, normUser_), 1).setValue(user);
+    if (old && user !== oldUser) { sheet_('accounts').getRange(rowOf_('accounts', oldUser, normUser_), 1).setValue(user); dirty_('accounts'); }
     putAccount_({ user: user, name: o.name || old.name, role: o.role, active: active, password: o.password || '' }, m.user);
     return { renamedSelf: !!(old && old.user === m.user && user !== oldUser) };
   });
@@ -263,7 +282,7 @@ function deleteUser(t, user) {
     const u = all.filter(function (x) { return x.user === user; })[0];
     if (!u) throw new Error('الحساب مش موجود.');
     if (u.active && u.role === 'admin' && !all.some(function (x) { return x.active && x.role === 'admin' && x.user !== user; })) throw new Error('لازم يفضل مدير واحد على الأقل.');
-    sheet_('accounts').deleteRow(rowOf_('accounts', user, normUser_));
+    sheet_('accounts').deleteRow(rowOf_('accounts', user, normUser_)); dirty_('accounts');
     return true;
   });
 }
@@ -285,7 +304,7 @@ function renameIn_(k, col, from, to) {
   const rg = sh.getRange(2, c + 1, last - 1, 1), v = rg.getValues();
   let n = 0;
   v.forEach(function (r) { if (String(r[0]).trim() === from) { r[0] = to; n++; } });
-  if (n) rg.setValues(v);
+  if (n) { rg.setValues(v); dirty_(k); }
   return n;
 }
 /** إضافة (oldName فاضي) أو تعديل عنصر في قايمة. للأنواع: o.valuable. */
@@ -307,6 +326,7 @@ function listSave(t, kind, oldName, o) {
     if (r < 0) throw new Error('«' + oldName + '» مش موجود.');
     const h = headers_(sheet_(kind));
     Object.keys(rec).forEach(function (n) { const c = h.indexOf(n); if (c >= 0) sheet_(kind).getRange(r, c + 1).setValue(rec[n]); });
+    dirty_(kind);
     let n = 0;
     if (name !== oldName) L.rename.forEach(function (x) { n += renameIn_(x[0], x[1], oldName, name); });
     return { renamed: n };
@@ -321,7 +341,7 @@ function listDelete(t, kind, name) {
     const r = rowOf_(kind, name);
     if (r < 0) throw new Error('«' + name + '» مش موجود.');
     if (['cats', 'locs', 'stores'].indexOf(kind) >= 0 && rows_(kind).length <= 1) throw new Error('لازم يفضل عنصر واحد على الأقل في القايمة.');
-    sheet_(kind).deleteRow(r);
+    sheet_(kind).deleteRow(r); dirty_(kind);
     return true;   // المفقودات القديمة بتفضل بالاسم المكتوب عليها
   });
 }
@@ -356,7 +376,36 @@ function ss_() {
 }
 function sheet_(k) { return ss_().getSheetByName(SHEETS[k].name); }
 function headers_(sh) { return sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].map(String); }
-function rows_(k) {
+/* ===================== السرعة: كاش لكل تبويب =====================
+ * كل تبويب بيتقري من الشيت مرة، ويتحفظ نسخة مضغوطة في الكاش. أي كتابة على التبويب بتغيّر «النسخة» بتاعته
+ * فاللي بعدها بيقرا من الشيت تاني. التبويبات التانية بتفضل من الكاش. تعديل يدوي في الشيت بيمسح كاش التبويب ده (onEdit).
+ */
+const ROWS_TTL = 3600;          // أمان: حتى لو حاجة اتغيرت من برّه، الكاش بيتجدد كل ساعة
+const MEMO_ = {};               // نفس الطلب: التبويب بيتقري مرة واحدة بس
+function rowsVer_(k, bump) {
+  const c = CacheService.getScriptCache();
+  let v = bump ? '' : c.get('rv_' + k);
+  if (!v) { v = Date.now().toString(36) + Math.random().toString(36).slice(2, 6); c.put('rv_' + k, v, 21600); }
+  return v;
+}
+let BULK_ = false;              // الاستيراد: بنمسح الكاش مرة واحدة في الآخر بدل كل صف
+function dirty_(k) {
+  delete MEMO_[k];
+  if (BULK_) return;
+  SpreadsheetApp.flush();       // علشان اللي يقرا بعدنا يلاقي الكتابة في الشيت فعلًا
+  delete MEMO_[k];
+  try { rowsVer_(k, true); } catch (e) {}
+}
+function dirtyAll_() { BULK_ = false; Object.keys(SHEETS).forEach(dirty_); }
+function packRows_(rows) {
+  const json = JSON.stringify(rows, function (key, v) { const raw = this[key]; return raw instanceof Date ? { $d: raw.getTime() } : v; });
+  return Utilities.base64Encode(Utilities.gzip(Utilities.newBlob(json, 'application/json')).getBytes());
+}
+function unpackRows_(b64) {
+  const json = Utilities.ungzip(Utilities.newBlob(Utilities.base64Decode(b64), 'application/x-gzip')).getDataAsString();
+  return JSON.parse(json, function (key, v) { return v && typeof v === 'object' && v.$d !== undefined && Object.keys(v).length === 1 ? new Date(v.$d) : v; });
+}
+function readRows_(k) {
   const sh = sheet_(k);
   const last = sh.getLastRow();
   if (last < 2) return [];
@@ -365,10 +414,42 @@ function rows_(k) {
     .filter(function (r) { return String(r[0]).trim() !== ''; })
     .map(function (r) { const o = {}; h.forEach(function (name, i) { o[name] = r[i]; }); return o; });
 }
+function rows_(k) {
+  if (MEMO_[k]) return MEMO_[k];
+  const c = CacheService.getScriptCache(), key = 'rw_' + k + '_' + rowsVer_(k);
+  try {
+    const n = Number(c.get(key) || 0);
+    if (n) {
+      const parts = c.getAll(Array.apply(null, Array(n)).map(function (_, i) { return key + '_' + i; }));
+      let s = '';
+      for (let i = 0; i < n; i++) { const p = parts[key + '_' + i]; if (p == null) { s = null; break; } s += p; }
+      if (s !== null) return (MEMO_[k] = unpackRows_(s));
+    }
+  } catch (e) {}
+  const rows = readRows_(k);
+  MEMO_[k] = rows;
+  try {
+    const s = packRows_(rows), size = 90000, n = Math.ceil(s.length / size);
+    if (n && n <= 90) {
+      const put = {};
+      for (let i = 0; i < n; i++) put[key + '_' + i] = s.slice(i * size, (i + 1) * size);
+      c.putAll(put, ROWS_TTL); c.put(key, String(n), ROWS_TTL);
+    }
+  } catch (e) {}
+  return rows;
+}
+/** تعديل يدوي في الشيت: نمسح كاش التبويب ده علشان الأبلكيشن يشوف التعديل على طول. */
+function onEdit(e) {
+  try {
+    const name = e && e.range ? e.range.getSheet().getName() : '';
+    Object.keys(SHEETS).forEach(function (k) { if (SHEETS[k].name === name) rowsVer_(k, true); });
+  } catch (err) {}
+}
 function append_(k, obj) {
   const sh = sheet_(k);
   const h = headers_(sh);
   sh.appendRow(h.map(function (name) { return obj[name] === undefined ? '' : obj[name]; }));
+  dirty_(k);
 }
 function update_(k, key, patch) {
   const sh = sheet_(k);
@@ -382,6 +463,7 @@ function update_(k, key, patch) {
     const c = h.indexOf(name);
     if (c >= 0) sh.getRange(i + 2, c + 1).setValue(patch[name]);
   });
+  dirty_(k);
 }
 function list_(k, col) { return rows_(k).map(function (r) { return String(r[col] || ''); }).filter(String); }
 
@@ -389,7 +471,8 @@ function pad_(n, l) { n = String(n); while (n.length < l) n = '0' + n; return n;
 function nextId_(k, prefix, width) {
   const re = new RegExp('^' + prefix + '(\\d+)$');
   let max = 0;
-  rows_(k).forEach(function (r) { const m = String(r[SHEETS[k].headers[0]]).match(re); if (m) max = Math.max(max, Number(m[1])); });
+  const sh = sheet_(k), last = sh.getLastRow();   // العمود الأول بس ومن الشيت مباشرة (جوه القفل) علشان الرقم ما يتكررش
+  if (last >= 2) sh.getRange(2, 1, last - 1, 1).getValues().forEach(function (r) { const m = String(r[0]).match(re); if (m) max = Math.max(max, Number(m[1])); });
   return prefix + pad_(max + 1, width);
 }
 function withLock_(fn) {
@@ -490,7 +573,7 @@ function boot(t) {
       result: String(r['نتيجة المراجعة']), cams: String(r['الكاميرات اللي اتراجعت']), text: String(r['الإفادة']), photos: String(r['الصور']),
       replied: iso_(r['تاريخ ووقت الرد'], true), summary: String(r['ملخص البلاغ']) };
   });
-  const out = { me: m, lists: lists, cr: crRows, now: iso_(new Date(), true), today: iso_(new Date()) };
+  const out = { me: m, lists: lists, cr: crRows, now: iso_(new Date(), true), today: iso_(new Date()), token: newSession_(m.user) };
   if (m.role === 'admin') out.users = accounts_().filter(function (u) { return u.role; }).map(function (u) { return { user: u.user, name: u.name, role: u.role, active: u.active, by: u.by, at: u.at }; });
   if (m.role === 'cr') return out;                       // الكنترول روم: بلاغاتهم بس
   out.items = itemsWithStatus_();
@@ -693,7 +776,8 @@ function crReply(t, o) {
  * المفقودات اللي اتمسحت في القديم مش بتتنقل. لو شغلتها تاني مش بتكرر حاجة اتنقلت قبل كده،
  * فلو ظهر في السجل «لسه فاضل»، شغّلها تاني وهتكمّل من مكان ما وقفت.
  */
-function importOld() {
+function importOld() { BULK_ = true; try { return importOld_(); } finally { dirtyAll_(); } }
+function importOld_() {
   if (!OLD_SHEET_ID) throw new Error('حط ID الشيت القديم في OLD_SHEET_ID في أول الملف.');
   setup_();
   const folder = ensureFolder_();
@@ -725,7 +809,7 @@ function importOld() {
   const cats = {}; list_('cats', 'النوع').forEach(function (c) { cats[c] = 1; });
   const locs = {}; list_('locs', 'المكان').forEach(function (c) { locs[c] = 1; });
   const addCat = function (c) { if (!c || cats[c]) return; const v = VALUABLE.indexOf(c) >= 0; append_('cats', { 'النوع': c, 'ثمين': v ? 'نعم' : 'لا' }); cats[c] = 1; out.cats++; };
-  const addLoc = function (c) { if (!c || locs[c]) return; sheet_('locs').appendRow([c]); locs[c] = 1; out.locs++; };
+  const addLoc = function (c) { if (!c || locs[c]) return; sheet_('locs').appendRow([c]); dirty_('locs'); locs[c] = 1; out.locs++; };
 
   // 1) القوائم
   read('القوائم').forEach(function (r) {
@@ -800,7 +884,8 @@ function importOld() {
 
 /* ===================== استيراد من ملف Excel (شيت المفقودات القديم) ===================== */
 /** الواجهة بتقرا الملف وتبعت الصفوف هنا على دفعات. المفقود اللي رقمه موجود بيتساب. */
-function importLegacy(t, rows) {
+function importLegacy(t, rows) { BULK_ = true; try { return importLegacy_(t, rows); } finally { dirtyAll_(); } }
+function importLegacy_(t, rows) {
   const m = need_(t, ['admin']);
   rows = (rows || []).slice(0, 2000);
   return withLock_(function () {

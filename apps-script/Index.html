@@ -47,10 +47,13 @@ function esc(v){return String(v==null?"":v).replace(/[&<>"']/g,function(c){retur
 function fd(s){if(!s)return "—";var p=String(s).split("T"),d=p[0].split("-");return d[2]+"/"+d[1]+"/"+d[0]+(p[1]?" "+p[1]:"")}
 function toast(t){var e=$("#toast");e.textContent=t;e.style.display="block";clearTimeout(toast.t);toast.t=setTimeout(function(){e.style.display="none"},3000)}
 var TOKEN="";try{TOKEN=localStorage.getItem("mf_token")||""}catch(e){}
-function setToken(t){TOKEN=t||"";try{t?localStorage.setItem("mf_token",t):localStorage.removeItem("mf_token")}catch(e){}}
-function raw(fn,args,ok,btn){if(btn)btn.disabled=true;var r=google.script.run.withSuccessHandler(function(x){if(btn)btn.disabled=false;ok&&ok(x)}).withFailureHandler(function(e){if(btn)btn.disabled=false;var m=e.message||String(e);if(m.indexOf("AUTH:")>=0){setToken("");D=null;closeM();toast(m.replace(/^.*AUTH:\s*/,""));showLogin();return}toast(m)});try{r[fn].apply(r,args||[])}catch(e){if(btn)btn.disabled=false;toast("خطأ: "+(e.message||e))}}
+// الآيفون بيمسح تخزين البرنامج اللي جوه الـ iframe، فبنحفظ الدخول كمان في صفحة التطبيق اللي على GitHub
+var WRAP="https://ziedomar696.github.io";
+function setToken(t){TOKEN=t||"";try{t?localStorage.setItem("mf_token",t):localStorage.removeItem("mf_token")}catch(e){}try{if(window.top!==window)window.top.postMessage({lf:"tok",v:TOKEN},WRAP)}catch(e){}}
+function raw(fn,args,ok,btn,fail){if(btn)btn.disabled=true;var r=google.script.run.withSuccessHandler(function(x){if(btn)btn.disabled=false;ok&&ok(x)}).withFailureHandler(function(e){if(btn)btn.disabled=false;var m=e.message||String(e);if(fail&&m.indexOf("AUTH:")<0)return fail(m);if(m.indexOf("AUTH:")>=0){setToken("");D=null;closeM();toast(m.replace(/^.*AUTH:\s*/,""));showLogin();return}toast(m)});try{r[fn].apply(r,args||[])}catch(e){if(btn)btn.disabled=false;toast("خطأ: "+(e.message||e))}}
 function call(fn,args,ok,btn){raw(fn,[TOKEN].concat(args||[]),ok,btn)}
-function reload(cb){if(!TOKEN)return start();call("boot",[],function(x){D=x;render();cb&&cb()})}
+// لو النت أو السيرفر وقع لحظة وإحنا بنفتح: نحاول تاني كل ٥ ثواني من غير ما نخرّج المستخدم
+function reload(cb){if(!TOKEN)return start();raw("boot",[TOKEN],function(x){if(x.token)setToken(x.token);D=x;render();cb&&cb()},null,function(m){if(D)return toast(m);toast("النت أو السيرفر مش متاح دلوقتي… بيحاول تاني");setTimeout(function(){reload(cb)},5000)})}
 function opts(arr,sel,ph){return (ph?'<option value="">'+ph+'</option>':"")+arr.map(function(v){return '<option'+(v===sel?" selected":"")+'>'+esc(v)+'</option>'}).join("")}
 function pillCls(s){if(/تم التسليم|ساري|في المهلة/.test(s))return "ok";if(/متأخر|مرفوض|منتهي/.test(s))return "c";if(/منتظر|باقي/.test(s))return "w";if(/سُلّم|اتستخدم/.test(s))return "g";return ""}
 function pill(s){return '<span class="pill '+pillCls(s)+'">'+esc(s)+'</span>'}
@@ -128,8 +131,10 @@ function img(id,cb){var f=document.getElementById(id);f=f&&f.files&&f.files[0];i
   var r=new FileReader();r.onerror=function(){cb("")};r.onload=function(){var im=new Image();im.onload=function(){var k=Math.min(1,1280/Math.max(im.width,im.height)),c=document.createElement("canvas");c.width=Math.round(im.width*k);c.height=Math.round(im.height*k);c.getContext("2d").drawImage(im,0,0,c.width,c.height);cb(c.toDataURL("image/jpeg",.8))};im.onerror=function(){cb("")};im.src=r.result};r.readAsDataURL(f)}
 
 /* ---------- المخزن والبحث ---------- */
+// المخزن بيعرض ٦٠ بس في الأول (الموبايل ما يهنجش مع آلاف المفقودات)، والبحث والفلاتر شغالين على الكل
+var STORE_N=60, STORE_SIG="";
 function rStore(){
-  var it=D.items, q=F.q.toLowerCase();
+  var it=D.items, q=F.q.toLowerCase(), sig=JSON.stringify(F); if(sig!==STORE_SIG){STORE_SIG=sig;STORE_N=60}
   var list=it.filter(function(i){
     if(F.st==="stored"&&STORED.indexOf(i.status)<0)return false;
     if(F.st!=="all"&&F.st!=="stored"&&i.status!==F.st)return false;
@@ -141,7 +146,7 @@ function rStore(){
   $("#app").innerHTML='<div class="card"><h2>المخزن والبحث</h2>'+
    '<div class="filters"><input class="q" id="s_q" placeholder="رقم المفقود، الوصف، المكان… (أو امسح الباركود)" value="'+esc(F.q)+'"><select id="s_cat">'+opts(D.lists.cats.map(function(c){return c.name}),F.cat,"كل الأنواع")+'</select><input type="date" id="s_from" value="'+F.from+'" title="من"><input type="date" id="s_to" value="'+F.to+'" title="إلى"><button class="btn" onclick="F={q:\'\',st:\'all\',cat:\'\',from:\'\',to:\'\'};rStore()">مسح</button></div>'+
    '<div class="chips">'+chips.map(function(c){return '<button class="chip'+(F.st===c[0]?" on":"")+'" onclick="F.st=\''+c[0]+'\';rStore()">'+c[1]+'</button>'}).join("")+'</div>'+
-   '<p class="sub">'+list.length+' نتيجة</p><div>'+list.slice(0,300).map(row).join("")+'</div></div>';
+   '<p class="sub">'+list.length+' نتيجة</p><div>'+list.slice(0,STORE_N).map(row).join("")+'</div>'+(list.length>STORE_N?'<button class="btn" style="width:100%;margin-top:8px" onclick="STORE_N+=60;rStore()">اعرض كمان ('+(list.length-STORE_N)+' باقي)</button>':"")+'</div>';
   var t;$("#s_q").oninput=function(){clearTimeout(t);var v=this.value;t=setTimeout(function(){F.q=v;rStore();var e=$("#s_q");e.focus();e.setSelectionRange(v.length,v.length)},300)};
   $("#s_q").onkeydown=function(e){if(e.key==="Enter"){var v=this.value.trim().toUpperCase();if(D.items.some(function(i){return i.id===v})){this.value="";F.q="";openItem(v)}}};
   $("#s_cat").onchange=function(){F.cat=this.value;rStore()};$("#s_from").onchange=function(){F.from=this.value;rStore()};$("#s_to").onchange=function(){F.to=this.value;rStore()};
@@ -461,12 +466,19 @@ function showSetup(){
 }
 function doLogout(){var t=TOKEN;setToken("");D=null;raw("logout",[t]);showLogin()}
 function pwForm(){modal('<h3 style="margin:0">تغيير كلمة السر</h3><div class="f">'+fld("كلمة السر الحالية",'<input id="pw_old" type="password" dir="ltr">')+fld("كلمة السر الجديدة",'<input id="pw_new" type="password" dir="ltr" autocomplete="new-password">')+'</div><div class="btns"><button class="btn p" id="pw_go">حفظ</button><button class="btn" onclick="closeM()">إلغاء</button></div>');
-  $("#pw_go").onclick=function(){call("changePassword",[$("#pw_old").value,$("#pw_new").value],function(){closeM();toast("اتغيرت كلمة السر")},this)}}
+  $("#pw_go").onclick=function(){call("changePassword",[$("#pw_old").value,$("#pw_new").value],function(x){if(x&&x.token)setToken(x.token);closeM();toast("اتغيرت كلمة السر")},this)}}
 function fileLink(u,label){return '<a href="#" onclick="viewFile(\''+esc(u)+'\',this);return false">'+esc(label)+'</a>'}
 function viewFile(u,a){var t=a.textContent;a.textContent="جاري الفتح…";call("fileData",[u],function(d){a.textContent=t;var w=document.createElement("div");w.style.cssText="position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:40;display:flex;align-items:center;justify-content:center;padding:12px;cursor:zoom-out";w.innerHTML='<img style="max-width:100%;max-height:100%;background:#fff;border-radius:6px">';w.firstChild.src=d;w.onclick=function(){w.remove()};document.body.appendChild(w)});setTimeout(function(){if(a.textContent==="جاري الفتح…")a.textContent=t},20000)}
 function start(){if(TOKEN)return reload();raw("needsSetup",[],function(n){n?showSetup():showLogin()})}
+function boot0(){
+  if(TOKEN||window.top===window)return start();
+  // مفيش دخول محفوظ هنا: نسأل صفحة التطبيق اللي على GitHub لو محفوظ عندها
+  var t=setTimeout(start,1500);
+  window.addEventListener("message",function h(e){if(e.origin!==WRAP||!e.data||e.data.lf!=="tok")return;window.removeEventListener("message",h);clearTimeout(t);if(e.data.v){TOKEN=e.data.v;try{localStorage.setItem("mf_token",TOKEN)}catch(err){}}start()});
+  try{window.top.postMessage({lf:"get"},WRAP)}catch(e){clearTimeout(t);start()}
+}
 
-start();
+boot0();
 setInterval(function(){if(D&&document.visibilityState==="visible"&&$("#modal").style.display!=="flex"&&!document.querySelector("#repf input")&&view!=="reg"&&view!=="users"&&view!=="lists")reload()},120000);
 </script>
 <script src="https://cdn.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js"></script>
