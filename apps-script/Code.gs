@@ -36,6 +36,31 @@ const TZ = 'Africa/Cairo';
 const ROLES = { admin: 'الإدارة', keeper: 'أمين مخزن', supervisor: 'مشرف', cr: 'الكنترول روم' };
 const SESSION_DAYS = 30;   // الدخول بيفضل ٣٠ يوم، وبيتجدد كل ما البرنامج يفتح
 
+/* ===================== أنواع المفقودات ===================== */
+// القايمة الجديدة (ديسمبر ٢٠٢٦): بتتحط مكان القديمة مرة واحدة أول ما الأبلكيشن يفتح بعد التحديث.
+// «ثمين» = خزنة + طريقتين إثبات + شاهد وصورة هوية عند التسليم (تقدر تغيّرها من تاب القوائم).
+const CATS_LIST = [['ايربودز','نعم'],['موبايل','نعم'],['باوربانك','لا'],['شاحن كابل او بلج','لا'],['سماعة سلك','لا'],['كاميرا','نعم'],['ميكروفون','لا'],['ايكوس','لا'],['ساعة ذكية','نعم'],['ساعة','نعم'],['سماعات JBL','لا'],['كاسيت','لا'],['شاحن جولف كار او سيارة','لا'],['وصلات كهربائية','لا'],['محافظ','نعم'],['نظارات شمسية','لا'],['نظارات بحر','لا'],['اكسسوارات','لا'],['ادوات تجميل','لا'],['شنط سفر','لا'],['شنط حريمي','لا'],['شنط رجالي','لا'],['ملابس','لا'],['بشاكير','لا'],['احذية','لا'],['كابات','لا'],['العاب','لا'],['مضارب راكيت','لا'],['كرة قدم','لا'],['دراجات','لا'],['سكوتر','لا'],['سكيت بورد','لا'],['ايس بوكس','لا'],['حافظة مياه','لا'],['ادوات منزلية (كراسي - مراتب - مخدات - مناشر - سجادات - مكنسة كهربائية)','لا'],['غطاء سيارة','لا'],['غطاء جولف كار','لا'],['معدات سيارة','لا'],['ادوات اعمال','لا'],['ادوات زراعة','لا'],['ادوات طبية','لا']];
+const CATS_VER = 'v2';
+// أماكن العثور (ديسمبر ٢٠٢٦): نفس الفكرة، بتتحط مكان القديمة مرة واحدة.
+const LOCS_LIST = [['Arezzo'],['Verona'],['Isola'],['Veneto'],['Catania'],['Greek & Riva Lagoons'],['Lea & Faya'],['Riva Views'],['Skaia & Altea'],['Riva & Salerno'],['Blanca'],['Valencia'],['Vectoria'],['Verdi'],['Marassi Bay'],['Safi Sands'],['Celia'],['Marina Residences'],['Marina 2 & Marina West'],['Marina Front & Marina Views'],['B.C.H'],['North Beach'],['Safi Beach'],['Marina Promenade'],['Mporium Mall'],['The Hub H7'],['Water World'],['Gate 0'],['Gate 1'],['Gate 2'],['Gate 3'],['Gate 4'],['Surface Park Gate'],['Fences'],['Ring Road'],['Road To Center'],['Road To Gate 0'],['Road To Safi'],['Road To Gate 4'],['FM Offices'],['VIP Parking'],['Security Parking'],['Surface Parking'],['Parking Gate 1'],['Drop Off Parking'],['Yacht Club'],['Gate 2 Mosque'],['Veneto Mosque'],['Golf Area'],['Water Station - Mall'],['Water Station - Road To FM'],['Hub R1'],['Hub R2'],['Hub Blanca'],['Hub Verdi'],['Hub Greek']];
+const LOCS_VER = 'v2';
+function catsOnce_() { listOnce_('cats', 'CATS_VER', CATS_VER, CATS_LIST); listOnce_('locs', 'LOCS_VER', LOCS_VER, LOCS_LIST); }
+function listOnce_(k, prop, ver, list) {
+  const props = PropertiesService.getScriptProperties();
+  if (props.getProperty(prop) === ver) return;
+  withLock_(function () {
+    if (props.getProperty(prop) === ver) return;
+    const sh = sheet_(k);
+    if (!sh) return;
+    const last = sh.getLastRow(), w = list[0].length;
+    if (last >= 2) sh.getRange(2, 1, last - 1, Math.max(w, sh.getLastColumn())).clearContent();
+    sh.getRange(2, 1, list.length, w).setValues(list);
+    if (last > list.length + 1) sh.deleteRows(list.length + 2, last - list.length - 1);
+    dirty_(k);
+    props.setProperty(prop, ver);
+  });
+}
+
 /* ===================== الجداول ===================== */
 const SHEETS = {
   accounts: { name: 'الحسابات', headers: ['اسم المستخدم','الاسم','الصلاحية','الحالة','كلمة السر','أضافه','تاريخ الإضافة'] },
@@ -45,8 +70,8 @@ const SHEETS = {
   other:   { name: 'جهات_أخرى', headers: ['رقم العملية','رقم المفقود','رقم الإذن','التاريخ','الجهة','رقم المحضر','جهة الاستلام','خرّجه من المخزن','ملاحظات','سجّله'] },
   reports: { name: 'البلاغات', headers: ['رقم البلاغ','تاريخ البلاغ','الاسم','الموبايل','صفته في مراسي','الوحدة','النوع','الوصف','اللون والماركة','ضاعت من','لحد','المكان المتوقع','تفاصيل المكان','رقم المفقود المطابق','حالة البلاغ','متابعات','سجّله'] },
   cr:      { name: 'الكنترول_روم', headers: ['رقم البلاغ','تاريخ ووقت الإرسال','الأولوية','المطلوب','الأماكن والكاميرات','فترة المراجعة','خط سير صاحب البلاغ','أوصاف صاحب البلاغ','نتيجة المراجعة','الكاميرات اللي اتراجعت','الإفادة','الصور','تاريخ ووقت الرد','ملخص البلاغ','رد بواسطة'] },
-  cats:    { name: 'الأنواع', headers: ['النوع','ثمين'], seed: [['هواتف وأجهزة إلكترونية','نعم'],['محافظ ونقود','نعم'],['مجوهرات وساعات','نعم'],['بطاقات هوية ومستندات','نعم'],['مفاتيح','لا'],['حقائب','لا'],['نظارات','لا'],['ملابس وأحذية','لا'],['مستلزمات شاطئ ومناشف','لا'],['ألعاب أطفال','لا'],['مأكولات ومشروبات','لا'],['أخرى','لا']] },
-  locs:    { name: 'أماكن_العثور', headers: ['المكان'], seed: [['البوابة الرئيسية'],['البوابات الفرعية'],['الشاطئ'],['المارينا'],['الممشى والكورنيش'],['المطاعم والكافيهات'],['الفلل والشاليهات'],['الفنادق'],['النوادي والملاعب'],['الجراجات ومواقف السيارات'],['أخرى']] },
+  cats:    { name: 'الأنواع', headers: ['النوع','ثمين'], seed: CATS_LIST },
+  locs:    { name: 'أماكن_العثور', headers: ['المكان'], seed: LOCS_LIST },
   stores:  { name: 'أماكن_التخزين', headers: ['المكان'], seed: [['الخزنة (للثمين)'],['رف A'],['رف B'],['رف C'],['صندوق الملابس'],['صندوق المستلزمات']] },
   staff:   { name: 'الموظفين', headers: ['الاسم'], seed: [] },
   parties: { name: 'الجهات', headers: ['الجهة'], seed: [['تسليم لقسم الشرطة'],['تسليم للإدارة'],['تبرع لجهة خيرية'],['إعدام / تخلص']] },
@@ -58,6 +83,7 @@ function doGet() {
   // التجهيز (التأكد من التبويبات والعناوين) مرة كل ٦ ساعات بس، مش مع كل فتحة
   const c = CacheService.getScriptCache();
   if (!c.get('setup_ok')) { setup_(); c.put('setup_ok', '1', 21600); }
+  try { catsOnce_(); } catch (e) {}
   return HtmlService.createHtmlOutputFromFile('Index')
     .setTitle('مخزن مفقودات مراسي')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover')
@@ -764,6 +790,75 @@ function crReply(t, o) {
   if (photos) patch['الصور'] = photos;
   update_('cr', o.id, patch);
   return true;
+}
+
+/** مسح بلاغ من الكنترول روم (الإدارة بس). بلاغ الفقد نفسه بيفضل، وتقدر تبعته تاني لو حبيت. */
+function deleteCR(t, id) {
+  need_(t, ['admin']);
+  return withLock_(function () {
+    const r = rowOf_('cr', String(id || ''));
+    if (r < 0) throw new Error('البلاغ ده مش موجود في الكنترول روم.');
+    const sh = sheet_('cr');
+    if (sh.getMaxRows() <= sh.getLastRow()) sh.insertRowAfter(sh.getLastRow());
+    sh.deleteRow(r); dirty_('cr');
+    return true;
+  });
+}
+
+/** مسح بلاغ فقد نهائيًا (الإدارة بس)، ومعاه طلبه في الكنترول روم لو كان اتبعت. */
+function deleteReport(t, id) {
+  need_(t, ['admin']);
+  id = String(id || '');
+  return withLock_(function () {
+    const r = rowOf_('reports', id);
+    if (r < 0) throw new Error('البلاغ ده مش موجود.');
+    const del = function (k, row) { const sh = sheet_(k); if (sh.getMaxRows() <= sh.getLastRow()) sh.insertRowAfter(sh.getLastRow()); sh.deleteRow(row); dirty_(k); };
+    del('reports', r);
+    const c = rowOf_('cr', id);
+    if (c > 0) del('cr', c);
+    return { cr: c > 0 };
+  });
+}
+
+/* ===================== مسح كل المفقودات (من المحرر) ===================== */
+/**
+ * شغّلها مرة واحدة من المحرر: اختار wipeAllItems من القايمة اللي فوق ← Run.
+ * قبل المسح بتعمل نسخة احتياطية كاملة من الشيت في الدرايف (اسمها فيه التاريخ والساعة).
+ * بتمسح: المفقودات، الأذونات، التسليم، جهات_أخرى.
+ * بتفضل: الحسابات، القوائم (الأنواع والأماكن…)، بلاغات الفقد والكنترول روم (بس بيتفك ربطها بأي مفقود).
+ * الصور القديمة بتفضل في فولدر الصور على الدرايف.
+ */
+function wipeAllItems() {
+  return withLock_(function () {
+    const ss = ss_();
+    const stamp = Utilities.formatDate(new Date(), TZ, 'yyyy-MM-dd HH-mm');
+    const backup = ss.copy(ss.getName() + ' - نسخة احتياطية قبل المسح ' + stamp);
+    const counts = {};
+    ['items', 'permits', 'deliv', 'other'].forEach(function (k) {
+      const sh = sheet_(k), last = sh ? sh.getLastRow() : 0;
+      counts[k] = Math.max(0, last - 1);
+      if (last >= 2) {
+        if (sh.getMaxRows() <= last) sh.insertRowAfter(last);   // جوجل ما بيسمحش تمسح كل الصفوف اللي تحت العناوين
+        sh.deleteRows(2, last - 1);
+      }
+    });
+    // البلاغات اللي كانت متطابقة مع مفقود بترجع مفتوحة
+    const rs = sheet_('reports'), rl = rs.getLastRow();
+    let unlinked = 0;
+    if (rl >= 2) {
+      const h = headers_(rs), ci = h.indexOf('رقم المفقود المطابق'), cs = h.indexOf('حالة البلاغ');
+      if (ci >= 0 && cs >= 0) {
+        const rg = rs.getRange(2, 1, rl - 1, h.length), v = rg.getValues();
+        v.forEach(function (r) { if (String(r[ci]).trim()) { r[ci] = ''; if (r[cs] === 'اتطابق') r[cs] = 'مفتوح'; unlinked++; } });
+        if (unlinked) { rs.getRange(2, ci + 1, rl - 1, 1).setValues(v.map(function (r) { return [r[ci]]; })); rs.getRange(2, cs + 1, rl - 1, 1).setValues(v.map(function (r) { return [r[cs]]; })); }
+      }
+    }
+    dirtyAll_();
+    const msg = 'اتمسح: ' + counts.items + ' مفقود، ' + counts.permits + ' إذن، ' + counts.deliv + ' تسليم، ' + counts.other + ' تسليم لجهة أخرى' +
+      (unlinked ? '، واتفك ربط ' + unlinked + ' بلاغ' : '') + '. النسخة الاحتياطية: ' + backup.getUrl();
+    Logger.log(msg);
+    return msg;
+  });
 }
 
 /* ===================== نقل بيانات البرنامج القديم ===================== */
