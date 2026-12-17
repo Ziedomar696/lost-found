@@ -395,7 +395,7 @@ function ss_() {
   if (active) return (SS_ = active);
   const props = PropertiesService.getScriptProperties();
   const id = props.getProperty('SHEET_ID');
-  if (id) { try { return (SS_ = SpreadsheetApp.openById(id)); } catch (e) {} }
+  if (id) return (SS_ = SpreadsheetApp.openById(id));   // لو جوجل ما فتحهوش لحظة: خطأ ونحاول تاني، مش شيت جديد فاضي
   SS_ = SpreadsheetApp.create('مخزن مفقودات مراسي - البيانات');
   props.setProperty('SHEET_ID', SS_.getId());
   return SS_;
